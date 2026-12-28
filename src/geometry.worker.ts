@@ -25,12 +25,13 @@ self.addEventListener('message', async (event: MessageEvent<WorkerRequest>) => {
     const { version, settings, template, artwork, placement, rectangle } = event.data;
     try {
       const api = await loadManifold(); api.setup();
-      const stencil = generateStencil(api, template, artwork, placement, rectangle, { width: settings.bridgeWidth, count: settings.bridgeCount }, { text: settings.caption, font: settings.captionFont, horizontalAlignment: settings.captionHorizontalAlignment, verticalAlignment: settings.captionVerticalAlignment, rectangle: { left: settings.captionLeft, top: settings.captionTop, right: settings.captionRight, bottom: settings.captionBottom }, size: settings.captionSize, embossHeight: settings.captionEmbossHeight });
+      const stencil = generateStencil(api, template, artwork, placement, rectangle, { width: settings.bridgeWidth, count: settings.bridgeCount }, { text: settings.caption, font: settings.captionFont, horizontalAlignment: settings.captionHorizontalAlignment, verticalAlignment: settings.captionVerticalAlignment, rectangle: { left: settings.captionLeft, top: settings.captionTop, right: settings.captionRight, bottom: settings.captionBottom }, size: settings.captionSize, embossHeight: settings.captionEmbossHeight }, settings.outlineEnabled ? settings.outlineWidth : undefined);
       const shortfallIslandCount = stencil.bridgeShortfallIslandCount ?? 0;
       const shortfallMessage = shortfallIslandCount > 0 ? ` ${shortfallIslandCount} island${shortfallIslandCount === 1 ? '' : 's'} received fewer than the requested ${settings.bridgeCount} supports.` : '';
       const result: StencilResult = { kind: 'stencil', version, isValid: true, message: `Generated printable stencil with ${stencil.bridges.length} automatic bridge${stencil.bridges.length === 1 ? '' : 's'}.${shortfallMessage}`, stencil };
       const transfers: Transferable[] = [stencil.positions.buffer, stencil.indices.buffer];
       if (stencil.base) transfers.push(stencil.base.positions.buffer, stencil.base.indices.buffer);
+      if (stencil.outline) transfers.push(stencil.outline.positions.buffer, stencil.outline.indices.buffer);
       if (stencil.caption) transfers.push(stencil.caption.positions.buffer, stencil.caption.indices.buffer);
       (self as unknown as { postMessage(message: unknown, transfer: Transferable[]): void }).postMessage({ type: 'result', result }, transfers);
     } catch (error) {
@@ -69,15 +70,16 @@ self.addEventListener('message', async (event: MessageEvent<WorkerRequest>) => {
     const mesh = new Mesh({ numProp: 3, vertProperties: source.positions, triVerts: source.indices });
     mesh.merge();
     const solid = new Manifold(mesh);
-    if (solid.isEmpty() || solid.status() !== 'NoError' || !Number.isFinite(solid.volume()) || solid.volume() <= 0) throw new Error('Template is not a closed manifold printable solid.');
-    const normalized = solid.getMesh();
-    const positions = new Float32Array(normalized.vertProperties);
-    const indices = new Uint32Array(normalized.triVerts);
-    const bounds = templateBounds(positions);
-    const template: TemplateGeometry = { positions, indices, bounds, topView: { origin: [bounds.min[0], bounds.max[1]], xRight: true, yDown: true } };
-    solid.delete();
-    const result: GeometryResult = { kind: 'template', version, isValid: true, message: `Imported ${name}: printable manifold solid in millimetres.`, template };
-    (self as unknown as { postMessage(message: unknown, transfer: Transferable[]): void }).postMessage({ type: 'result', result }, [positions.buffer, indices.buffer]);
+    try {
+      if (solid.isEmpty() || solid.status() !== 'NoError' || !Number.isFinite(solid.volume()) || solid.volume() <= 0) throw new Error('Template is not a closed manifold printable solid.');
+      const normalized = solid.getMesh();
+      const positions = new Float32Array(normalized.vertProperties);
+      const indices = new Uint32Array(normalized.triVerts);
+      const bounds = templateBounds(positions);
+      const template: TemplateGeometry = { positions, indices, bounds, topView: { origin: [bounds.min[0], bounds.max[1]], xRight: true, yDown: true } };
+      const result: GeometryResult = { kind: 'template', version, isValid: true, message: `Imported ${name}: printable manifold solid in millimetres.`, template };
+      (self as unknown as { postMessage(message: unknown, transfer: Transferable[]): void }).postMessage({ type: 'result', result }, [positions.buffer, indices.buffer]);
+    } finally { solid.delete(); }
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Template import failed.';
     self.postMessage({ type: 'result', result: { kind: 'template', version, isValid: false, message: `Template import failed: ${message}` } satisfies GeometryResult });

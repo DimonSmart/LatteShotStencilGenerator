@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { ArtworkResult } from './project-state';
 import type { TemplateGeometry } from './template-geometry';
-import type { GeneratedStencil } from './stencil-generation';
+import type { MeshGeometry } from './stencil-generation';
 
 const GRID_HALF_SIZE_MM = 100;
 const GRID_STEP_MM = 5;
@@ -23,8 +23,7 @@ export class StencilViewport {
   private readonly orientationGizmo: SVGSVGElement;
   private readonly orientationView: HTMLSpanElement;
   private readonly orientationAxes = new Map<GizmoAxis, { line: SVGLineElement; label: SVGTextElement }>();
-  private template?: THREE.Mesh;
-  private caption?: THREE.Mesh;
+  private template?: THREE.Group;
   private artworkOverlay?: THREE.Group;
   private hasFramedContent = false;
 
@@ -78,22 +77,23 @@ export class StencilViewport {
     this.render();
   }
 
-  setTemplate(template?: { positions: Float32Array; indices: Uint32Array }, baseColor = '#f4ede4', caption?: { positions: Float32Array; indices: Uint32Array }, captionColor = '#6a3a22', referenceTemplate?: TemplateGeometry): void {
+  setTemplate(template: MeshGeometry | undefined, baseColor: string, accents: (MeshGeometry | undefined)[], accentColor: string, referenceTemplate?: TemplateGeometry): void {
     this.updatePreviewOrigin(referenceTemplate);
-    if (this.template) { this.contentRoot.remove(this.template); this.template.geometry.dispose(); }
-    if (this.caption) { this.contentRoot.remove(this.caption); this.caption.geometry.dispose(); }
-    this.template = undefined;
-    this.caption = undefined;
+    if (this.template) {
+      this.contentRoot.remove(this.template);
+      this.template.traverse(disposePreviewObject);
+      this.template = undefined;
+    }
     if (!template) return this.render();
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.BufferAttribute(template.positions, 3));
-    geometry.setIndex(new THREE.BufferAttribute(template.indices, 1));
-    geometry.computeVertexNormals();
-    this.template = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: baseColor, metalness: 0, roughness: 0.7 }));
+    this.template = new THREE.Group();
     this.contentRoot.add(this.template);
-    if (caption) {
-      const captionGeometry = new THREE.BufferGeometry(); captionGeometry.setAttribute('position', new THREE.BufferAttribute(caption.positions, 3)); captionGeometry.setIndex(new THREE.BufferAttribute(caption.indices, 1)); captionGeometry.computeVertexNormals();
-      this.caption = new THREE.Mesh(captionGeometry, new THREE.MeshStandardMaterial({ color: captionColor, roughness: 0.7, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 })); this.contentRoot.add(this.caption);
+    for (const part of [template, ...accents]) {
+      if (!part) continue;
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(part.positions, 3));
+      geometry.setIndex(new THREE.BufferAttribute(part.indices, 1));
+      const material = new THREE.MeshStandardMaterial({ color: part === template ? baseColor : accentColor, flatShading: true, roughness: 0.7 });
+      this.template.add(new THREE.Mesh(geometry, material));
     }
     if (!this.hasFramedContent) {
       this.hasFramedContent = true;
@@ -104,8 +104,8 @@ export class StencilViewport {
   }
 
   /** Preview-only top-side contour overlay; the solid itself is set through setTemplate. */
-  setArtwork(template: TemplateGeometry | undefined, result: ArtworkResult | undefined, _stencil?: GeneratedStencil, _baseColor?: string, _captionColor?: string): void {
-    if (this.artworkOverlay) { this.contentRoot.remove(this.artworkOverlay); this.artworkOverlay.traverse((item) => { if (item instanceof THREE.Line) item.geometry.dispose(); }); }
+  setArtwork(template: TemplateGeometry | undefined, result: ArtworkResult | undefined): void {
+    if (this.artworkOverlay) { this.contentRoot.remove(this.artworkOverlay); this.artworkOverlay.traverse(disposePreviewObject); }
     this.artworkOverlay = undefined;
     if (!template || !result?.artwork || !result.placement) return this.render();
     const group = new THREE.Group();
@@ -273,5 +273,12 @@ export class StencilViewport {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height, false);
     this.render();
+  }
+}
+
+function disposePreviewObject(item: THREE.Object3D): void {
+  if (item instanceof THREE.Mesh || item instanceof THREE.Line) {
+    item.geometry.dispose();
+    item.material.dispose();
   }
 }

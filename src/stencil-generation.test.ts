@@ -1,7 +1,13 @@
+import { strFromU8, unzipSync } from 'fflate';
+import { serializeStencil } from './stencil-export-adapter';
+import cardUrl from './assets/Blank_Card.stl?url&inline';
+import gat4 from '../tests/LatteShotStencilGenerator.Tests/Fixtures/gat4.svg?raw';
+import { templateBounds } from './template-geometry';
+import { parseTemplateBytes } from './template-format-adapter';
 import topologyContoursSvg from '../tests/LatteShotStencilGenerator.Tests/Fixtures/topology-contours.svg?raw';
 import { describe, expect, it } from 'vitest';
 import ManifoldModule from 'manifold-3d';
-import { containPlacement } from './artwork-placement';
+import { containPlacement, workingRectangle } from './artwork-placement';
 import { generateStencil, MIN_BRIDGE_CENTER_SPACING_FACTOR, placedArtworkPolygons, type GeneratedStencil } from './stencil-generation';
 import { parseSvgArtwork, type PlanarArtwork } from './svg-artwork-adapter';
 import type { TemplateGeometry } from './template-geometry';
@@ -38,7 +44,7 @@ const multipleOpenings: PlanarArtwork = {
   bounds: { minX: 2, minY: 2, maxX: 18, maxY: 18 },
 };
 
-function resultSolid(api: ManifoldApi, generated: GeneratedStencil): Solid {
+function resultSolid(api: ManifoldApi, generated: Pick<GeneratedStencil, 'positions' | 'indices'>): Solid {
   const mesh = new api.Mesh({ numProp: 3, vertProperties: generated.positions, triVerts: generated.indices });
   mesh.merge();
   return new api.Manifold(mesh);
@@ -240,7 +246,7 @@ describe('stencil generation', () => {
 
   it('centers caption geometry inside its configured rectangle', async () => {
     const api = await ManifoldModule(); api.setup();
-    const result = generateStencil(api, template, oneOpening, placement, rectangle, { width: 0.8, count: 1 }, { text: 'A', font: 'stencil-block', horizontalAlignment: 'center', verticalAlignment: 'center', rectangle: { left: 2, top: 2, right: 18, bottom: 18 }, size: 4, embossHeight: 0.35 });
+    const result = generateStencil(api, template, ring, placement, rectangle, { width: 0.8, count: 1 }, { text: 'A', font: 'stencil-block', horizontalAlignment: 'center', verticalAlignment: 'center', rectangle: { left: 2, top: 2, right: 18, bottom: 18 }, size: 4, embossHeight: 0.35 });
     const positions = result.caption!.positions;
     const xs = positions.filter((_, index) => index % 3 === 0);
     const ys = positions.filter((_, index) => index % 3 === 1);
@@ -254,4 +260,72 @@ describe('stencil generation', () => {
     expect(() => generateStencil(api, template, oneOpening, placement, rectangle, { width: 0.8, count: 1 }, { text: 'A', font: 'stencil-block', horizontalAlignment: 'left', verticalAlignment: 'top', rectangle: { left: 30, top: 2, right: 40, bottom: 18 }, size: 4, embossHeight: 0.35 })).toThrow(/rectangle.*template/i);
     expect(() => generateStencil(api, template, oneOpening, placement, rectangle, { width: 0.8, count: 1 }, { text: 'A', font: 'stencil-block', horizontalAlignment: 'left', verticalAlignment: 'top', rectangle: { left: 9, top: 2, right: 11, bottom: 18 }, size: 4, embossHeight: 0.35 })).toThrow(/too large.*available/i);
   });
+});
+
+describe('opening outline', () => {
+  const supports = { width: 0.8, count: 1 };
+  const colors = { baseColor: '#ffffff', accentColor: '#302010' };
+  const caption = { text: 'A', font: 'stencil-block', horizontalAlignment: 'center', verticalAlignment: 'center',
+    rectangle: { left: 2, top: 2, right: 18, bottom: 18 }, size: 4, embossHeight: 0.35 } as const;
+
+  it('partitions the card at the selected width without changing STL', async () => {
+    const api = await ManifoldModule(); api.setup();
+    const make = (width?: number) => generateStencil(api, template, oneOpening, placement, rectangle, supports, undefined, width);
+    const plain = make();
+    expect(plain.outline).toBeUndefined();
+    for (const width of [0.5, 1.5]) {
+      const stencil = make(width);
+      const outline = resultSolid(api, stencil.outline!);
+      const base = resultSolid(api, stencil.base!);
+      const overlap = outline.intersect(base);
+      try {
+        expect(outline.boundingBox().min[0]).toBeCloseTo(3 - width);
+        expect(outline.volume() + base.volume()).toBeCloseTo((400 - 196) * 2);
+        expect(overlap.volume()).toBeCloseTo(0);
+      } finally { overlap.delete(); base.delete(); outline.delete(); }
+      expect(serializeStencil({ stencil, ...colors }, 'stl')).toEqual(serializeStencil({ stencil: plain, ...colors }, 'stl'));
+    }
+    for (const width of [0, -1, NaN, Infinity, 10]) expect(() => make(width)).toThrow(/outline width/i);
+  });
+
+  it.each([false, true])('uses filament 2 around bridged holes with caption=%s', async (enabled) => {
+    const api = await ManifoldModule(); api.setup();
+    const stencil = generateStencil(api, template, ring, placement, rectangle, supports, enabled ? caption : undefined, 1);
+    expect(stencil.bridges).toHaveLength(1);
+    expectConnected(api, stencil);
+    const files = unzipSync(serializeStencil({ stencil, ...colors }, '3mf'));
+    const model = strFromU8(files['3D/3dmodel.model']);
+    expect(model).toContain('name="Outline" pid="1" pindex="1"');
+    expect(model).toContain(enabled ? '<item objectid="5"/>' : '<item objectid="4"/>');
+    expect(strFromU8(files['Metadata/model_settings.config']).match(/key="extruder" value="2"/g)).toHaveLength(enabled ? 2 : 1);
+    expect(JSON.parse(strFromU8(files['Metadata/project_settings.config'])).filament_colour).toEqual(['#FFFFFF', '#302010']);
+  });
+
+  it('rejects floating letters over a through-cut', async () => {
+    const api = await ManifoldModule(); api.setup();
+    expect(() => generateStencil(api, template, oneOpening, placement, rectangle, supports, caption)).toThrow(/caption is detached/i);
+  });
+
+  it('connects 32 islands when each bridge reduces the number of pieces', async () => {
+    const api = await ManifoldModule(); api.setup();
+    const contours = Array.from({ length: 32 }, (_, i) => {
+      const x = 1 + (i % 8) * 2.3;
+      const y = 1 + Math.floor(i / 8) * 4;
+      return [rectangleContour(x, y, x + 2, y + 3), rectangleContour(x + 0.5, y + 1, x + 1.5, y + 2, true)];
+    }).flat();
+    const stencil = generateStencil(api, template, { ...oneOpening, contours }, placement, rectangle, supports);
+    expect(stencil.bridges).toHaveLength(32);
+    expectConnected(api, stencil);
+  });
+});
+
+it('exports the curved gat4 artwork on the bundled card', async () => {
+  installWorkerDomParser();
+  const api = await ManifoldModule(); api.setup();
+  const mesh = parseTemplateBytes('stl', new Uint8Array(await (await fetch(cardUrl)).arrayBuffer()));
+  const card = { ...template, ...mesh, bounds: templateBounds(mesh.positions) };
+  const work = workingRectangle(card.bounds, { left: 6.479, right: 6.479, top: 5.864, bottom: 33.029 });
+  const art = parseSvgArtwork(gat4);
+  const stencil = generateStencil(api, card, art, containPlacement(art.bounds, work), work, { width: 0.8, count: 1 }, undefined, 0.8);
+  expect(serializeStencil({ stencil, baseColor: '#ffffff', accentColor: '#302010' }, '3mf').length).toBeGreaterThan(0);
 });

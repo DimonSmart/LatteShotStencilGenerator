@@ -16,6 +16,10 @@ Latte Shot Stencil Generator lets you:
 - import SVG artwork;
 - position and scale the artwork on the card;
 - add an optional caption;
+- enable **Opening outline** under **Bridges & Materials** and set its width
+  in millimetres (default 1 mm). It follows the cut on the solid side through
+  the card thickness. The outline shares filament 2 with the caption in 3MF.
+  STL keeps the same openings and carries no color information.
 - generate support bridges for detached artwork islands;
 - preview the generated stencil in 3D;
 - export the result as STL or 3MF.

@@ -6,7 +6,7 @@ export type StencilExportFormat = 'stl' | '3mf';
 export interface StencilExportModel {
   readonly stencil: GeneratedStencil;
   readonly baseColor: string;
-  readonly captionColor: string;
+  readonly accentColor: string;
 }
 
 interface Triangle { readonly a: number; readonly b: number; readonly c: number; }
@@ -15,10 +15,10 @@ interface Triangle { readonly a: number; readonly b: number; readonly c: number;
 export function serializeStencil(model: StencilExportModel, format: StencilExportFormat): Uint8Array {
   const triangles = validatePrintableMesh(model.stencil.positions, model.stencil.indices);
   const baseColor = color(model.baseColor, 'base');
-  const captionColor = color(model.captionColor, 'caption');
+  const accentColor = color(model.accentColor, 'accent');
   return format === 'stl'
     ? binaryStl(model.stencil.positions, triangles)
-    : threeMf(model.stencil, triangles, baseColor, captionColor);
+    : threeMf(model.stencil, triangles, baseColor, accentColor);
 }
 
 function validatePrintableMesh(positions: Float32Array, indices: Uint32Array): Triangle[] {
@@ -75,30 +75,30 @@ function triangleNormal(positions: Float32Array, triangle: Triangle): readonly [
   return [x / length, y / length, z / length];
 }
 
-function threeMf(stencil: GeneratedStencil, triangles: readonly Triangle[], baseColor: string, captionColor: string): Uint8Array {
-  const hasCaptionParts = stencil.base !== undefined && stencil.caption !== undefined;
-  const materials = hasCaptionParts
-    ? `<base name="Base" displaycolor="${baseColor}"/><base name="Caption" displaycolor="${captionColor}"/>`
-    : `<base name="Base" displaycolor="${baseColor}"/>`;
-
-  const resources = hasCaptionParts
-    ? [
-      meshObject(2, 'Base', stencil.base!.positions, validatePrintableMesh(stencil.base!.positions, stencil.base!.indices), 0),
-      meshObject(3, 'Caption', stencil.caption!.positions, validatePrintableMesh(stencil.caption!.positions, stencil.caption!.indices), 1),
-      '<object id="4" type="model" name="Latte Shot Stencil"><components><component objectid="2"/><component objectid="3"/></components></object>',
-    ].join('')
+function threeMf(stencil: GeneratedStencil, triangles: readonly Triangle[], baseColor: string, accentColor: string): Uint8Array {
+  const parts = [{ name: 'Base', mesh: stencil.base ?? stencil, filament: 1 }];
+  if (stencil.caption) parts.push({ name: 'Caption', mesh: stencil.caption, filament: 2 });
+  if (stencil.outline) parts.push({ name: 'Outline', mesh: stencil.outline, filament: 2 });
+  const multipart = parts.length > 1;
+  if (multipart && !stencil.base) throw new Error('Export failed: missing base material geometry.');
+  const materials = `<base name="Base" displaycolor="${baseColor}"/>` +
+    (multipart ? `<base name="${parts.slice(1).map(part => part.name).join(' + ')}" displaycolor="${accentColor}"/>` : '');
+  const buildObjectId = multipart ? parts.length + 2 : 2;
+  const resources = multipart
+    ? parts.map(({ name, mesh, filament }, index) =>
+      meshObject(index + 2, name, mesh.positions, validatePrintableMesh(mesh.positions, mesh.indices), filament - 1)).join('') +
+      `<object id="${buildObjectId}" type="model" name="Latte Shot Stencil"><components>` +
+      parts.map((_, index) => `<component objectid="${index + 2}"/>`).join('') + '</components></object>'
     : meshObject(2, 'Latte Shot Stencil', stencil.positions, triangles, 0);
-
-  const buildObjectId = hasCaptionParts ? 4 : 2;
   const model = `<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><basematerials id="1">${materials}</basematerials>${resources}</resources><build><item objectid="${buildObjectId}"/></build></model>`;
   const files: Record<string, Uint8Array> = {
     '[Content_Types].xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/><Default Extension="config" ContentType="application/octet-stream"/></Types>'),
     '_rels/.rels': strToU8('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>'),
     '3D/3dmodel.model': strToU8(model),
   };
-  if (hasCaptionParts) {
-    files['Metadata/model_settings.config'] = strToU8(crealityModelSettings());
-    files['Metadata/project_settings.config'] = strToU8(crealityProjectSettings(baseColor, captionColor));
+  if (multipart) {
+    files['Metadata/model_settings.config'] = strToU8(crealityModelSettings(buildObjectId, parts));
+    files['Metadata/project_settings.config'] = strToU8(crealityProjectSettings(baseColor, accentColor));
   }
   return zipSync(files);
 }
@@ -109,43 +109,38 @@ function meshObject(id: number, name: string, positions: Float32Array, triangles
   return `<object id="${id}" type="model" name="${name}" pid="1" pindex="${materialIndex}"><mesh><vertices>${vertices}</vertices><triangles>${triangleXml}</triangles></mesh></object>`;
 }
 
-function crealityModelSettings(): string {
+function crealityModelSettings(objectId: number, parts: readonly { name: string; filament: number }[]): string {
   const matrix = '1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1';
   return `<?xml version="1.0" encoding="UTF-8"?>
 <config>
-  <object id="4">
+  <object id="${objectId}">
     <metadata key="name" value="Latte Shot Stencil"/>
     <metadata key="extruder" value="1"/>
-    <part id="2" subtype="normal_part">
-      <metadata key="name" value="Base"/>
+    ${parts.map((part, index) => `<part id="${index + 2}" subtype="normal_part">
+      <metadata key="name" value="${part.name}"/>
       <metadata key="matrix" value="${matrix}"/>
-      <metadata key="extruder" value="1"/>
-    </part>
-    <part id="3" subtype="normal_part">
-      <metadata key="name" value="Caption"/>
-      <metadata key="matrix" value="${matrix}"/>
-      <metadata key="extruder" value="2"/>
-    </part>
+      <metadata key="extruder" value="${part.filament}"/>
+    </part>`).join('\n    ')}
   </object>
   <plate>
     <metadata key="plater_id" value="1"/>
     <model_instance>
-      <metadata key="object_id" value="4"/>
+      <metadata key="object_id" value="${objectId}"/>
       <metadata key="instance_id" value="0"/>
-      <metadata key="identify_id" value="4"/>
+      <metadata key="identify_id" value="${objectId}"/>
     </model_instance>
   </plate>
   <assemble>
-    <assemble_item object_id="4" instance_id="0" transform="1 0 0 0 1 0 0 0 1 0 0 0" offset="0 0 0"/>
+    <assemble_item object_id="${objectId}" instance_id="0" transform="1 0 0 0 1 0 0 0 1 0 0 0" offset="0 0 0"/>
   </assemble>
 </config>`;
 }
 
-function crealityProjectSettings(baseColor: string, captionColor: string): string {
+function crealityProjectSettings(baseColor: string, accentColor: string): string {
   return JSON.stringify({
     from: 'project',
     name: 'project_settings',
-    filament_colour: [baseColor.slice(0, 7), captionColor.slice(0, 7)],
+    filament_colour: [baseColor.slice(0, 7), accentColor.slice(0, 7)],
     filament_type: ['PLA', 'PLA'],
     filament_settings_id: ['', ''],
     filament_diameter: ['1.75', '1.75'],

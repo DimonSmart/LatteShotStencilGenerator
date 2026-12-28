@@ -27,10 +27,12 @@ export interface ProjectSettings {
   captionBottom: number;
   captionSize: number;
   captionEmbossHeight: number;
+  outlineEnabled: boolean;
+  outlineWidth: number;
   bridgeWidth: number;
   bridgeCount: number;
   baseColor: string;
-  captionColor: string;
+  accentColor: string;
 }
 
 export interface GeometryResult {
@@ -88,10 +90,12 @@ const initialSettings: ProjectSettings = {
   captionBottom: 113.882,
   captionSize: 8,
   captionEmbossHeight: 0.35,
+  outlineEnabled: false,
+  outlineWidth: 1,
   bridgeWidth: 0.8,
   bridgeCount: 1,
   baseColor: '#f4ede4',
-  captionColor: '#6a3a22',
+  accentColor: '#6a3a22',
 };
 
 export class ProjectStore {
@@ -116,11 +120,19 @@ export class ProjectStore {
       ...change,
       version: this.state.version + 1,
       settings: { ...this.state.settings, ...change.settings },
-      geometry: change.geometry === undefined ? this.state.geometry : change.geometry,
-      stencil: Object.prototype.hasOwnProperty.call(change, 'stencil') ? change.stencil : this.state.stencil,
     };
     this.emit();
     return this.state;
+  }
+
+  setPendingSettings(settings: Partial<ProjectSettings>): void {
+    this.state = { ...this.state, settings: { ...this.state.settings, ...settings } };
+    this.emit();
+  }
+
+  setColor(key: 'baseColor' | 'accentColor', value: string): void {
+    this.state = { ...this.state, settings: { ...this.state.settings, [key]: value } };
+    this.emit();
   }
 
   setProcessing(stage: ProcessingStage, message: string): void {

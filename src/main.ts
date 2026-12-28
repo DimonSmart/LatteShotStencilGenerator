@@ -10,6 +10,7 @@ import { getFileCardPresentation, type FileKind, type FilePhase } from './file-c
 const app = document.querySelector<HTMLElement>('#app');
 if (!app) throw new Error('Application root is unavailable.');
 let artworkSource: string | undefined;
+let selectedArtwork: File | undefined;
 const captionFontOptions = bundledFonts.map((font) => `<option value="${font.id}">${font.name}</option>`).join('');
 
 app.innerHTML = `
@@ -117,7 +118,11 @@ app.innerHTML = `
             <label class="measurement-field">Minimum bridge width (mm) <input data-setting="bridgeWidth" type="number" min="0.8" step="0.1" value="0.8" /></label>
             <label>Support lines per island <input data-setting="bridgeCount" type="number" min="1" max="8" step="1" value="1" /></label>
             <label>Base color <input data-setting="baseColor" type="color" value="#f4ede4" /></label>
-            <label>Caption color <input data-setting="captionColor" type="color" value="#6a3a22" /></label>
+            <label>Caption &amp; outline color <input data-setting="accentColor" type="color" value="#6a3a22" /></label>
+          </div>
+          <div class="settings-grid">
+            <label>Opening outline <input data-setting="outlineEnabled" type="checkbox" /></label>
+            <label class="measurement-field">Outline width (mm) <input data-setting="outlineWidth" type="number" min="0.1" step="0.1" value="1" disabled /></label>
           </div>
           <p id="bridge-result" class="bridge-result" aria-live="polite">Bridges are generated when detached islands are detected.</p>
         </div>
@@ -164,7 +169,10 @@ const worker = new GeometryWorkerClient((result) => {
   if (applied && result.kind === 'artwork') {
     updateFileCard('artwork', result.isValid ? 'ready' : 'error', store.snapshot.artworkFile?.name, result.message);
   }
-  if (applied && result.kind === 'template' && result.isValid && artworkSource) worker.importArtwork(store.snapshot, artworkSource, true);
+  if (applied && result.kind === 'template' && result.isValid && artworkSource !== undefined) {
+    const state = store.update({ artworkFile: selectedArtwork, processing: { stage: 'artwork-import', message: 'Validating artwork against the new template...' } });
+    worker.importArtwork(state, artworkSource, true);
+  }
   if (applied && result.kind === 'artwork' && result.isValid) {
     store.setProcessing('bridge-generation', 'Generating bridges and printable solid in the geometry worker…');
     worker.generateStencil(store.snapshot);
@@ -185,7 +193,7 @@ let renderedTemplate: ProjectState['geometry'] | undefined;
 let renderedStencil: ProjectState['stencil'] | undefined;
 let lastValidStencil: ProjectState['stencil'] | undefined;
 let renderedBaseColor = '';
-let renderedCaptionColor = '';
+let renderedAccentColor = '';
 let exportInProgress = false;
 
 store.subscribe((state) => {
@@ -227,18 +235,20 @@ store.subscribe((state) => {
       : 'Updating bridge geometry…';
   }
 
-  if (renderedStencil !== previewStencil || renderedBaseColor !== state.settings.baseColor || renderedCaptionColor !== state.settings.captionColor || (!previewStencil?.isValid && renderedTemplate !== state.geometry)) {
+  if (renderedStencil !== previewStencil || renderedBaseColor !== state.settings.baseColor || renderedAccentColor !== state.settings.accentColor || (!previewStencil?.isValid && renderedTemplate !== state.geometry)) {
     renderedTemplate = state.geometry;
     renderedStencil = previewStencil;
     renderedBaseColor = state.settings.baseColor;
-    renderedCaptionColor = state.settings.captionColor;
+    renderedAccentColor = state.settings.accentColor;
     const generated = previewStencil?.isValid ? previewStencil.stencil : undefined;
-    viewport.setTemplate(generated ?? (state.geometry?.isValid ? state.geometry.template : undefined), state.settings.baseColor, generated?.caption, state.settings.captionColor, state.geometry?.isValid ? state.geometry.template : undefined);
+    viewport.setTemplate(generated?.base ?? generated ?? (state.geometry?.isValid ? state.geometry.template : undefined), state.settings.baseColor, [generated?.caption, generated?.outline], state.settings.accentColor, state.geometry?.isValid ? state.geometry.template : undefined);
   }
-  viewport.setArtwork(state.geometry?.template, state.artwork?.isValid ? state.artwork : undefined, previewStencil?.isValid ? previewStencil.stencil : undefined, state.settings.baseColor, state.settings.captionColor);
+  viewport.setArtwork(state.geometry?.template, !previewStencil?.isValid && state.artwork?.isValid ? state.artwork : undefined);
   document.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-setting]').forEach((input) => {
     const value = state.settings[input.dataset.setting as keyof ProjectSettings];
-    if (input instanceof HTMLInputElement && input.type === 'radio') input.checked = input.value === String(value);
+    if (input.dataset.setting === 'outlineWidth') input.disabled = !state.settings.outlineEnabled;
+    if (input instanceof HTMLInputElement && input.type === 'checkbox') input.checked = Boolean(value);
+    else if (input instanceof HTMLInputElement && input.type === 'radio') input.checked = input.value === String(value);
     else if (document.activeElement !== input) input.value = String(value);
   });
 });
@@ -280,11 +290,18 @@ artworkInput.addEventListener('change', async () => {
   if (!artworkFile) return;
   const request = ++artworkRequest;
   lastValidStencil = undefined;
+  selectedArtwork = artworkFile;
+  artworkSource = undefined;
+  if (store.snapshot.geometry?.isValid) {
+    store.update({ artworkFile, artwork: undefined, stencil: undefined,
+      processing: { stage: 'artwork-import', message: 'Reading SVG...' } });
+  }
   updateFileCard('artwork', 'loading', artworkFile.name);
   try {
     const source = await artworkFile.text();
     if (request !== artworkRequest) return;
     artworkSource = source;
+    if (!store.snapshot.geometry?.isValid) return;
     const state = store.update({ artworkFile, artwork: undefined, stencil: undefined, processing: { stage: 'artwork-import', message: `Validating ${artworkFile.name} in the geometry worker…` } });
     worker.importArtwork(state, source, true);
   } catch (failure) {
@@ -297,26 +314,28 @@ artworkInput.addEventListener('change', async () => {
 document.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-setting]').forEach((input) => input.addEventListener('input', () => {
   if (input instanceof HTMLInputElement && input.type === 'radio' && !input.checked) return;
   const key = input.dataset.setting as keyof ProjectSettings;
-  const value = input.type === 'number' ? Number(input.value) : input.value;
-  const regeneratesStencil = ['artworkLeft', 'artworkRight', 'artworkTop', 'artworkBottom', 'artworkX', 'artworkY', 'artworkScale', 'bridgeWidth', 'bridgeCount', 'caption', 'captionFont', 'captionHorizontalAlignment', 'captionVerticalAlignment', 'captionLeft', 'captionTop', 'captionRight', 'captionBottom', 'captionSize', 'captionEmbossHeight'].includes(key);
-  const bridgeSettingChanged = key === 'bridgeWidth' || key === 'bridgeCount';
-  const state = artworkSource && regeneratesStencil
-    ? store.update({
-      settings: { [key]: value },
-      stencil: undefined,
-      processing: bridgeSettingChanged
-        ? { stage: 'bridge-generation', message: 'Updating automatic bridge geometry…' }
-        : { stage: 'placement', message: 'Updating generated stencil geometry…' },
-    })
-    : store.update({ settings: { [key]: value } });
-  if (artworkSource && regeneratesStencil) {
-    if (['artworkLeft', 'artworkRight', 'artworkTop', 'artworkBottom', 'artworkX', 'artworkY', 'artworkScale'].includes(key)) worker.importArtwork(state, artworkSource);
-    else worker.generateStencil(state);
+  if (key === 'baseColor' || key === 'accentColor') return store.setColor(key, input.value);
+  const value = input instanceof HTMLInputElement && input.type === 'checkbox' ? input.checked
+    : input.type === 'number' ? Number(input.value) : input.value;
+  const settings = { [key]: value };
+  const placementChanged = key.startsWith('artwork');
+  if (artworkSource === undefined || !store.snapshot.geometry?.isValid || (!placementChanged && !store.snapshot.artwork?.isValid)) {
+    store.setPendingSettings(settings);
+    return;
+  }
+  if (placementChanged) {
+    const state = store.update({ settings, artwork: undefined, stencil: undefined,
+      processing: { stage: 'placement', message: 'Updating artwork placement...' } });
+    worker.importArtwork(state, artworkSource);
+  } else {
+    const state = store.update({ settings, stencil: undefined,
+      processing: { stage: 'bridge-generation', message: 'Updating generated stencil geometry...' } });
+    worker.generateStencil(state);
   }
 }));
 document.querySelector('#reset-artwork')!.addEventListener('click', () => {
-  if (!artworkSource) return;
-  const state = store.update({ stencil: undefined, processing: { stage: 'placement', message: 'Resetting artwork to fit in the geometry worker…' } });
+  if (!artworkSource || !store.snapshot.geometry?.isValid) return;
+  const state = store.update({ artwork: undefined, stencil: undefined, processing: { stage: 'placement', message: 'Resetting artwork to fit in the geometry worker…' } });
   worker.importArtwork(state, artworkSource, true);
 });
 document.querySelector('#top-view')!.addEventListener('click', () => viewport.topView());
@@ -337,10 +356,10 @@ function setPreviewExpanded(expanded: boolean): void {
 async function importTemplate(templateFile: File): Promise<void> {
   const request = ++templateRequest;
   updateFileCard('template', 'loading', templateFile.name);
+  const state = store.update({ templateFile, geometry: undefined, artwork: undefined, stencil: undefined, processing: { stage: 'template-import', message: `Importing ${templateFile.name} in the geometry worker…` } });
   try {
     const bytes = await templateFile.arrayBuffer();
     if (request !== templateRequest) return;
-    const state = store.update({ templateFile, stencil: undefined, processing: { stage: 'template-import', message: `Importing ${templateFile.name} in the geometry worker…` } });
     worker.importTemplate(state, templateFile.name, bytes);
   } catch (failure) {
     if (request !== templateRequest) return;
@@ -369,7 +388,7 @@ function downloadCurrentStencil(format: StencilExportFormat): void {
   window.setTimeout(() => {
     try {
       if (store.snapshot.version !== version || store.snapshot.stencil !== state.stencil) return;
-      const bytes = serializeStencil({ stencil, baseColor: state.settings.baseColor, captionColor: state.settings.captionColor }, format);
+      const bytes = serializeStencil({ stencil, baseColor: state.settings.baseColor, accentColor: state.settings.accentColor }, format);
       const url = URL.createObjectURL(new Blob([bytes.buffer as ArrayBuffer], { type: format === 'stl' ? 'model/stl' : 'model/3mf' }));
       const link = document.createElement('a');
       link.href = url; link.download = `latte-shot-stencil.${format}`; link.click();

@@ -11,7 +11,7 @@ const stencil = (caption?: GeneratedStencil['caption']): GeneratedStencil => ({ 
 
 describe('stencil export adapter', () => {
   it('writes a binary STL containing every printable triangle in millimetre coordinates', () => {
-    const bytes = serializeStencil({ stencil: stencil(), baseColor: '#f4ede4', captionColor: '#6a3a22' }, 'stl');
+    const bytes = serializeStencil({ stencil: stencil(), baseColor: '#f4ede4', accentColor: '#6a3a22' }, 'stl');
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     expect(view.getUint32(80, true)).toBe(cubeTriangles.length / 3);
     expect(bytes.byteLength).toBe(84 + cubeTriangles.length / 3 * 50);
@@ -19,7 +19,7 @@ describe('stencil export adapter', () => {
   });
 
   it('writes a millimetre 3MF package with the base material when there is no caption', () => {
-    const files = unzipSync(serializeStencil({ stencil: stencil(), baseColor: '#f4ede4', captionColor: '#6a3a22' }, '3mf'));
+    const files = unzipSync(serializeStencil({ stencil: stencil(), baseColor: '#f4ede4', accentColor: '#6a3a22' }, '3mf'));
     const model = strFromU8(files['3D/3dmodel.model']);
     expect(strFromU8(files['[Content_Types].xml'])).toContain('3dmanufacturing-3dmodel+xml');
     expect(model).toContain('unit="millimeter"');
@@ -41,7 +41,7 @@ describe('stencil export adapter', () => {
       base: { positions: cube, indices: cubeTriangles },
       caption: { positions: captionPositions, indices: captionIndices },
     };
-    const files = unzipSync(serializeStencil({ stencil: raisedStencil, baseColor: '#f4ede4', captionColor: '#6a3a22' }, '3mf'));
+    const files = unzipSync(serializeStencil({ stencil: raisedStencil, baseColor: '#f4ede4', accentColor: '#6a3a22' }, '3mf'));
     const model = strFromU8(files['3D/3dmodel.model']);
     const modelSettings = strFromU8(files['Metadata/model_settings.config']);
     const projectSettings = JSON.parse(strFromU8(files['Metadata/project_settings.config']));
@@ -65,6 +65,6 @@ describe('stencil export adapter', () => {
   });
 
   it('rejects non-watertight geometry before either format is offered', () => {
-    expect(() => serializeStencil({ stencil: { positions: cube, indices: new Uint32Array([0, 1, 2]), bridges: [] }, baseColor: '#f4ede4', captionColor: '#6a3a22' }, 'stl')).toThrow(/watertight|volume/i);
+    expect(() => serializeStencil({ stencil: { positions: cube, indices: new Uint32Array([0, 1, 2]), bridges: [] }, baseColor: '#f4ede4', accentColor: '#6a3a22' }, 'stl')).toThrow(/watertight|volume/i);
   });
 });

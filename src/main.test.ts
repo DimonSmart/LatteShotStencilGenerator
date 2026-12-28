@@ -10,7 +10,9 @@ describe('bridge controls', () => {
 
   it('offers one through eight supports per island and regenerates geometry when the count changes', () => {
     expect(mainSource).toContain('<input data-setting="bridgeCount" type="number" min="1" max="8" step="1" value="1" />');
-    expect(mainSource).toContain("'bridgeWidth', 'bridgeCount', 'caption'");
+    expect(mainSource).toContain('worker.generateStencil(state)');
+    expect(mainSource).toContain('data-setting="outlineEnabled" type="checkbox"');
+    expect(mainSource).toContain('data-setting="outlineWidth" type="number"');
   });
 
   it('shows the actual bridge result and shortfall next to bridge controls', () => {
@@ -31,8 +33,6 @@ describe('caption controls', () => {
     expect(mainSource).toContain('data-setting="captionTop"');
     expect(mainSource).toContain('data-setting="captionRight"');
     expect(mainSource).toContain('data-setting="captionBottom"');
-    expect(mainSource).toContain("'captionHorizontalAlignment'");
-    expect(mainSource).toContain("'captionVerticalAlignment'");
   });
 
   it('builds the font picker from the bundled font catalog', () => {
@@ -56,7 +56,7 @@ describe('workspace layout', () => {
 
   it('marks every millimetre input as a compact measurement field', () => {
     const millimetreLabels = mainSource.split('\n').filter((line) => line.includes('(mm) <input'));
-    expect(millimetreLabels).toHaveLength(13);
+    expect(millimetreLabels).toHaveLength(14);
     expect(millimetreLabels.every((line) => line.includes('class="measurement-field"'))).toBe(true);
     expect(mainSource.match(/class="compact-measurement-row"/g)).toHaveLength(2);
   });
@@ -98,7 +98,7 @@ describe('workspace layout', () => {
 
 describe('preview coordinates', () => {
   it('anchors the preview origin to the source template even when generated geometry is displayed', () => {
-    expect(mainSource).toContain("state.settings.captionColor, state.geometry?.isValid ? state.geometry.template : undefined");
+    expect(mainSource).toContain("state.settings.accentColor, state.geometry?.isValid ? state.geometry.template : undefined");
   });
 });
 

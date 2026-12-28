@@ -13,6 +13,7 @@ export interface GeneratedStencil extends MeshGeometry {
   readonly bridgeShortfallIslandCount?: number;
   readonly base?: MeshGeometry;
   readonly caption?: MeshGeometry;
+  readonly outline?: MeshGeometry;
 }
 
 type ManifoldApi = Awaited<ReturnType<typeof import('manifold-3d').default>>;
@@ -277,7 +278,6 @@ function assertPrintable(solid: Solid): void {
   }
 }
 
-/** Uses Manifold for every planar/solid boolean; bridges are kept by removing only the adjacent cutter component needed for each connection. */
 export interface CaptionSettings { readonly text: string; readonly font: BundledFontId; readonly horizontalAlignment: CaptionHorizontalAlignment; readonly verticalAlignment: CaptionVerticalAlignment; readonly rectangle: CaptionRectangle; readonly size: number; readonly embossHeight: number; }
 
 function captionPolygons(template: TemplateGeometry, caption: CaptionSettings): Array<Array<[number, number]>> {
@@ -292,40 +292,63 @@ function captionPolygons(template: TemplateGeometry, caption: CaptionSettings): 
   return outline.contours.map((contour) => contour.map(([x, y]) => [template.bounds.min[0] + originX + x, template.bounds.max[1] - (originY + y)]));
 }
 
-function generatedMesh(result: Solid, bridges: readonly Bridge[], bridgeShortfallIslandCount: number): GeneratedStencil {
-  const mesh = result.getMesh();
-  return { positions: new Float32Array(mesh.vertProperties), indices: new Uint32Array(mesh.triVerts), bridges, bridgeShortfallIslandCount };
+function meshGeometry(solid: Solid): MeshGeometry {
+  const mesh = solid.getMesh();
+  return { positions: new Float32Array(mesh.vertProperties), indices: new Uint32Array(mesh.triVerts) };
 }
 
-function generatedMeshWithCaption(api: ManifoldApi, result: Solid, bridges: readonly Bridge[], bridgeShortfallIslandCount: number, template: TemplateGeometry, caption: CaptionSettings): GeneratedStencil {
-  const { CrossSection, Manifold } = api;
-  const section = new CrossSection(captionPolygons(template, caption), 'NonZero');
+function materialMeshes(api: ManifoldApi, result: Solid, opening: CrossSection, template: TemplateGeometry,
+  caption?: CaptionSettings, outlineWidth?: number): Omit<GeneratedStencil, 'bridges'> {
   let raised: Solid | undefined;
   let complete: Solid | undefined;
+  let outline: Solid | undefined;
+  let base: Solid | undefined;
   try {
-    if (section.isEmpty()) throw new Error('Caption does not produce printable closed glyph outlines.');
-    raised = extrudeSection(section, caption.embossHeight, template.bounds.max[2]);
-    complete = Manifold.union(result, raised);
-    assertPrintable(complete);
-    const completeMesh = complete.getMesh();
-    const baseMesh = result.getMesh();
-    const captionMesh = raised.getMesh();
+    if (caption?.text) {
+      const section = new api.CrossSection(captionPolygons(template, caption), 'NonZero');
+      try {
+        if (section.isEmpty()) throw new Error('Caption does not produce printable closed glyph outlines.');
+        raised = extrudeSection(section, caption.embossHeight, template.bounds.max[2]);
+      } finally { section.delete(); }
+      complete = api.Manifold.union(result, raised);
+      assertPrintable(complete);
+      const pieces = complete.decompose();
+      try {
+        if (pieces.length !== 1) throw new Error('Caption is detached. Move it onto the solid card surface.');
+      } finally { for (const piece of pieces) piece.delete(); }
+    }
+    if (outlineWidth !== undefined) {
+      const offset = opening.offset(outlineWidth, 'Round', 2, 32);
+      const expanded = offset.simplify(0.001);
+      offset.delete();
+      try {
+        const mask = extrudeSection(expanded, template.bounds.max[2] - template.bounds.min[2] + 2, template.bounds.min[2] - 1);
+        try { [outline, base] = result.split(mask); }
+        finally { mask.delete(); }
+      } finally { expanded.delete(); }
+      if (base.isEmpty() || outline.isEmpty()) throw new Error('Adjust outline width to leave both base and outline material.');
+      assertPrintable(base);
+      assertPrintable(outline);
+    }
     return {
-      positions: new Float32Array(completeMesh.vertProperties),
-      indices: new Uint32Array(completeMesh.triVerts),
-      bridges,
-      bridgeShortfallIslandCount,
-      base: { positions: new Float32Array(baseMesh.vertProperties), indices: new Uint32Array(baseMesh.triVerts) },
-      caption: { positions: new Float32Array(captionMesh.vertProperties), indices: new Uint32Array(captionMesh.triVerts) },
+      ...meshGeometry(complete ?? result),
+      base: base || raised ? meshGeometry(base ?? result) : undefined,
+      caption: raised && meshGeometry(raised),
+      outline: outline && meshGeometry(outline),
     };
   } finally {
+    base?.delete();
+    outline?.delete();
     complete?.delete();
     raised?.delete();
-    section.delete();
   }
 }
 
-export function generateStencil(api: ManifoldApi, template: TemplateGeometry, artwork: PlanarArtwork, placement: ArtworkPlacement, rectangle: WorkingRectangle, bridgeSettings: BridgeSettings, caption?: CaptionSettings): GeneratedStencil {
+export function generateStencil(api: ManifoldApi, template: TemplateGeometry, artwork: PlanarArtwork, placement: ArtworkPlacement, rectangle: WorkingRectangle, bridgeSettings: BridgeSettings, caption?: CaptionSettings, outlineWidth?: number): GeneratedStencil {
+  if (outlineWidth !== undefined && (!Number.isFinite(outlineWidth) || outlineWidth <= 0 ||
+    outlineWidth > Math.hypot(template.bounds.max[0] - template.bounds.min[0], template.bounds.max[1] - template.bounds.min[1]))) {
+    throw new Error('Outline width must be positive and fit the card.');
+  }
   const bridgeWidth = bridgeSettings.width;
   const bridgeCount = bridgeSettings.count;
   if (!Number.isFinite(bridgeWidth) || bridgeWidth < 0.8) throw new Error('Minimum bridge width must be at least 0.8 mm.');
@@ -352,13 +375,12 @@ export function generateStencil(api: ManifoldApi, template: TemplateGeometry, ar
     cutter = extrudeSection(cutterSection, height, z0);
     result = base.subtract(cutter);
 
-    for (let attempt = 0; attempt < 32; attempt += 1) {
+    while (true) {
       assertPrintable(result);
       const pieces = result.decompose();
       try {
         if (pieces.length === 1) {
-          if (!caption?.text) return generatedMesh(result, bridges, bridgeShortfallIslandCount);
-          return generatedMeshWithCaption(api, result, bridges, bridgeShortfallIslandCount, template, caption);
+          return { ...materialMeshes(api, result, cutterSection, template, caption, outlineWidth), bridges, bridgeShortfallIslandCount };
         }
 
         pieces.sort((a, b) => b.volume() - a.volume());
@@ -417,7 +439,6 @@ export function generateStencil(api: ManifoldApi, template: TemplateGeometry, ar
         for (const piece of pieces) piece.delete();
       }
     }
-    throw new Error('Bridge generation did not converge on a connected printable stencil.');
   } finally {
     result?.delete();
     cutter?.delete();

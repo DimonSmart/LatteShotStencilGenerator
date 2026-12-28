@@ -124,6 +124,8 @@ input, select {
 }
 input:focus-visible, select:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px solid #b87147; outline-offset: 2px; }
 input[type="file"] { padding: 5px; font-size: .78rem; }
+#bridges-materials .settings-grid + .settings-grid { margin-top: 12px; }
+input[type="checkbox"] { width: 20px; min-height: 20px; margin: 0; accent-color: var(--coffee); }
 input[type="color"] { min-height: 34px; padding: 2px; }
 small, .preview-hint, #export-note, .status-message { color: var(--text-muted); font-size: .78rem; line-height: 1.35; }
 .project-files > small { display: block; margin-top: 9px; }

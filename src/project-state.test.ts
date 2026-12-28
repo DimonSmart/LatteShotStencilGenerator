@@ -37,3 +37,20 @@ describe('bundled blank-card layout defaults', () => {
     });
   });
 });
+
+it('keeps pending worker results valid across material color edits', () => {
+  const store = new ProjectStore();
+  const { version, settings } = store.snapshot;
+  expect(settings).toMatchObject({ outlineEnabled: false, outlineWidth: 1 });
+  store.setColor('accentColor', '#123456');
+  expect(store.applyStencil({ kind: 'stencil', version, isValid: true, message: 'ready' })).toBe(true);
+  expect(store.snapshot.settings.accentColor).toBe('#123456');
+});
+
+it('applies outline edits made while waiting for artwork without cancelling import', () => {
+  const store = new ProjectStore();
+  const { version } = store.update({ artwork: undefined, stencil: undefined });
+  store.setPendingSettings({ outlineEnabled: true, outlineWidth: 0.8 });
+  expect(store.applyArtwork({ kind: 'artwork', version, isValid: true, message: 'ready' })).toBe(true);
+  expect(store.snapshot.settings.outlineWidth).toBe(0.8);
+});
